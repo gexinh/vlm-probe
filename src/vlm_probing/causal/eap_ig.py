@@ -2,12 +2,11 @@
 
 from collections.abc import Sequence
 
-import torch
 from torch import Tensor
 
 from ..core.types import ProbeResult
-from ..core.precision import analysis_difference, analysis_dtype
-from .base import BaseCausal, Runner, scalar_metric, selection_mask, validate_pair
+from .base import BaseCausal, Runner, validate_pair
+from .integrated_gradients import integrate_gradients
 
 
 class EAPIG(BaseCausal):
@@ -49,46 +48,21 @@ class EAPIG(BaseCausal):
             raise ValueError("computational edge names must be unique")
         if not isinstance(steps, int) or isinstance(steps, bool) or steps < 1:
             raise ValueError("steps must be a positive integer")
-        selected = selection_mask(receiver, mask)
-        # Keep path arithmetic and accumulation wide, but replay native messages.
-        # Select endpoints directly: even a wide subtraction can lose a small
-        # source next to a much larger receiver through cancellation.
-        dtype = analysis_dtype(receiver, source)
-        baseline = receiver.detach().to(dtype)
-        delta = torch.where(selected, source.detach().to(dtype) - baseline, torch.zeros_like(baseline))
-        endpoint = torch.where(selected, source.detach(), receiver.detach())
-        gradient_sum = torch.zeros_like(baseline)
-        endpoint_scores = []
-        with torch.enable_grad():
-            for index in range(steps + 1):
-                if index == 0:
-                    value = receiver.detach()
-                elif index == steps:
-                    value = endpoint
-                else:
-                    value = (baseline + (index / steps) * delta).to(receiver.dtype)
-                point = value.detach().requires_grad_(True)
-                score = scalar_metric(metric, point)
-                gradient = torch.autograd.grad(score, point)[0]
-                if not torch.isfinite(gradient).all():
-                    raise ValueError("metric produced nonfinite gradients on the path")
-                weight = 0.5 if index in (0, steps) else 1.0
-                gradient_sum = gradient_sum + weight * gradient.detach().to(dtype)
-                if index in (0, steps):
-                    endpoint_scores.append(score.detach())
-        average_gradient = gradient_sum / steps
-        attribution = delta * average_gradient
+        path = integrate_gradients(
+            (receiver,), (source,), metric=lambda points: metric(points[0]),
+            masks=(mask,), steps=steps,
+        )
+        attribution = path.attributions[0]
         edge_scores = attribution.reshape(receiver.shape[0], -1).sum(dim=-1)
-        effect = analysis_difference(endpoint_scores[1], endpoint_scores[0])
         return ProbeResult(
             method=self.name,
             tensors={"attribution": attribution, "edge_scores": edge_scores,
-                     "average_gradient": average_gradient, "delta": delta,
-                     "baseline_score": endpoint_scores[0], "intervention_score": endpoint_scores[1],
-                     "effect": effect, "completeness_error": attribution.sum() - effect},
+                     "average_gradient": path.average_gradients[0], "delta": path.deltas[0],
+                     "baseline_score": path.baseline_score, "intervention_score": path.intervention_score,
+                     "effect": path.effect, "completeness_error": path.completeness_error},
             metadata={"edge_names": list(names), "steps": steps,
                       "path": "simultaneous_linear_edge_activations",
                       "quadrature": "trapezoid", "sign": "source_metric - receiver_metric",
-                      "analysis_dtype": str(dtype),
+                      "analysis_dtype": str(attribution.dtype),
                       "graph_provider": "caller", "masked_source_endpoint": mask is not None},
         )

@@ -9,7 +9,7 @@ Replace selected residual activations with those from a paired input, then measu
 `probe` is a `Prober` bound to a loaded model; `inputs` contains prepared model inputs. The blocks below are API signatures: `*` marks keyword-only parameters, not an argument to copy. The [complete example](#complete-example-input-to-output) defines the model, inputs, and all other variables before running the method.
 
 ```text
-method = probe.causal.patch(*, layers=None, tokens="visual")
+method = probe.causal.patch(*, layers=None, tokens="visual", control_visual_bypass=False)
 result = method.run(inputs, *, source, metric, alignment="strict")
 ```
 
@@ -17,6 +17,7 @@ result = method.run(inputs, *, source, metric, alignment="strict")
 | --- | --- | --- |
 | `layers` | `None` | All available residual layers; pass one integer or a nonempty list of unique available layer IDs. Check `probe.describe()`. |
 | `tokens` | `"visual"` | Positions to replace/attribute. Use expanded token selectors described below. |
+| `control_visual_bypass` | `False` | Include declared downstream inputs at the selected positions. Unknown bypass mappings raise a capability error. |
 | `inputs` | required | Receiver/base input: native model keyword dictionary or `ProbeInputs`. Full sequence, no KV cache. |
 | `source` | required | Aligned donor input providing replacement residuals. It need not be the clean condition; define the intervention direction explicitly. |
 | `metric` | required | Output score to compare. See metric contract below. |
@@ -31,6 +32,33 @@ A metric is a `TokenMargin`, `SequenceLogProb`, or a callable `metric(logits)` r
 At each selected layer independently, compute the receiver and source residuals, copy source values only at selected positions, and execute a new receiver forward. This is a measured intervention, not a gradient estimate. A configured list of layers produces separate experiments; it does not edit all layers simultaneously.
 
 For a per-example score, `baseline_score`, `intervention_score`, and `effect` are `[L,B]`; a scalar metric gives `[L]`. The sign is `effect = intervention_score - baseline_score`. If source is the corrupt reference and inputs is clean, negative values indicate reduced support for the selected clean answer. Outputs are detached on `Prober(result_device="cpu")` by default. `result.save(directory)` writes tensors and metadata, not model weights.
+
+### Controlling additional visual inputs
+
+The default replaces the selected residual only. Qwen3-VL can add further
+DeepStack visual features after early residual sites; Gemma 4 can read PLE and
+shared K/V independently of the replaced residual. Enable
+`control_visual_bypass=True` to replace those declared inputs as well:
+
+```python
+exact = probe.causal.patch(
+    layers=[layer], tokens=region_mask, control_visual_bypass=True,
+).run(inputs, source=source, metric=metric)
+```
+
+`region_mask` is a boolean `[B,T]` mask in the same expanded coordinates used by
+ordinary patching. It selects the corresponding positions on every extra path;
+unselected values remain live in the receiver computation. Qwen3-VL maps it to
+packed visual positions, while Gemma 4 maps it to PLE positions and K/V key
+positions. Shared K/V values already produced before the residual cut are
+replaced for every later consumer. Later-produced K/V is recomputed normally.
+
+Models without additional inputs use the ordinary replacement. A declared
+bypass without a supported mapping raises `CapabilityError`. Layer metadata
+records `replaced_inputs`; use identical control settings when comparing with
+[attribution patching](attribution_patching.md). The
+[Qwen3-VL walkthrough](../models/qwen3_vl.md#compare-a-local-visual-replacement)
+provides an image/question example with both modes and optional IG.
 
 Install `pip install "vlmprobe[transformers,visualization]"`. The following block is complete: it loads GPT-2, constructs an author-published IOI prompt pair, checks candidate tokenization, runs the methods, saves results, and draws the built-in plots. First use downloads GPT-2 (about 0.5 GB); CPU works and CUDA is faster. No method training is needed. `VLM_PROBING_MODEL` can point to an existing local checkpoint.
 

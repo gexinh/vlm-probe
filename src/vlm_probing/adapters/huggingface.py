@@ -7,7 +7,7 @@ from importlib.metadata import version
 
 import torch
 
-from .spec import CapabilityError, HeadSite, MJSpec, ModelSpec, TokenLayout
+from .spec import CapabilityError, HeadSite, MJSpec, ModelSpec, ResidualInput, TokenLayout
 from .torch import HookPoint, ModelReadout, TorchModelAdapter
 from .hf_attention import install_eager_taps, install_support_only
 
@@ -173,8 +173,27 @@ def make_adapter(model):
         ])
     if gpt2:
         notes.append("GPT2 Q/K/V use disjoint packed-projection slices; fixed-scale head logit attribution is not exposed for its affine LayerNorm.")
+    residual_bypass_layers = frozenset()
+    residual_inputs = {}
     if name == "Qwen3VLForConditionalGeneration":
         notes.append("Rollout/relevance summarize language self-attention; DeepStack injection is not an attention edge.")
+        visual = model.model.visual
+        # The native vision loop emits one feature for each selected block;
+        # feature j is added after decoder j, regardless of its vision index.
+        # Only existing vision blocks and decoder consumers can contribute.
+        count = sum(i in visual.deepstack_visual_indexes for i in range(len(visual.blocks)))
+        count = min(count, len(layers))
+        residual_bypass_layers = frozenset(range(max(0, count - 1)))
+        for j in range(1, count):
+            site = f"deepstack.{j}"
+            sites[site] = HookPoint(prefix, kind="input", selector=("deepstack_visual_embeds", j))
+        residual_inputs = {
+            i: {f"deepstack.{j}": ResidualInput((f"deepstack.{j}",), "packed_visual")
+                for j in range(i + 1, count)}
+            for i in residual_bypass_layers
+        }
+        if residual_bypass_layers:
+            notes.append("Early residual-only replacement leaves later DeepStack visual inputs from the receiver; declared packed visual inputs allow matching source replacements.")
     mj = None
     if not gpt2 and release == ["5", "3"]:
         mj = MJSpec(
@@ -201,6 +220,8 @@ def make_adapter(model):
                         "pixel_attention_mask", "image_sizes", "token_type_ids", "mm_token_type_ids"),
         forward_defaults={"use_cache": False, "return_dict": True}, notes=tuple(notes),
         attention_supports=attention_supports, causal_attention=True, mj=mj,
+        residual_bypass_layers=residual_bypass_layers,
+        residual_inputs=residual_inputs,
     )
     model_id = getattr(model.config, "_name_or_path", "") or name
     return TorchModelAdapter(model, sites, model_id=model_id,

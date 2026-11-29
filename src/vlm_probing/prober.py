@@ -138,6 +138,12 @@ class Prober:
         if native_gpt2:
             edge_method.update(available=True, missing=None,
                                requires="graph='transformer' for the native GPT-2 residual-message graph")
+        controlled = [i for i in residual
+                      if i == max(residual) or i in s.residual_inputs
+                      or not (s.residual_bypass or i in s.residual_bypass_layers)]
+        for name in ("causal.patch", "causal.attribute"):
+            methods[name]["visual_control_sites"] = controlled if methods[name]["available"] else []
+        methods["causal.attribute"]["estimators"] = ["first_order", "integrated_gradients"]
         from .sae.registry import list_methods
         if s.mj is not None:
             methods["lens.mj"]["tap_convention"] = "decoder_block_input"

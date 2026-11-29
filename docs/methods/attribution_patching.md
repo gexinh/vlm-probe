@@ -9,7 +9,10 @@ Estimate a residual replacement effect from the receiver gradient and the source
 `probe` is a `Prober` bound to a loaded model; `inputs` contains prepared model inputs. The blocks below are API signatures: `*` marks keyword-only parameters, not an argument to copy. The [complete example](#complete-example-input-to-output) defines the model, inputs, and all other variables before running the method.
 
 ```text
-method = probe.causal.attribute(*, layers=None, tokens="visual")
+method = probe.causal.attribute(
+    *, layers=None, tokens="visual", estimator="first_order",
+    ig_steps=None, control_visual_bypass=False,
+)
 result = method.run(inputs, *, source, metric, alignment="strict")
 ```
 
@@ -17,6 +20,9 @@ result = method.run(inputs, *, source, metric, alignment="strict")
 | --- | --- | --- |
 | `layers` | `None` | All available residual layers; pass one integer or a nonempty list of unique available layer IDs. Check `probe.describe()`. |
 | `tokens` | `"visual"` | Positions to replace/attribute. Use expanded token selectors described below. |
+| `estimator` | `"first_order"` | Receiver-point gradient estimate, or explicit `"integrated_gradients"` along the replacement path. |
+| `ig_steps` | `None` | IG integration intervals; defaults to 32 in IG mode. Positive integer only. Supplying this in first-order mode raises an error. |
+| `control_visual_bypass` | `False` | Also replace declared downstream inputs for the selected positions; supported by Qwen3-VL and Gemma 4 adapters. Models without extra inputs retain the ordinary operation. |
 | `inputs` | required | Receiver/base input: native model keyword dictionary or `ProbeInputs`. Full sequence, no KV cache. |
 | `source` | required | Aligned donor input providing replacement residuals. It need not be the clean condition; define the intervention direction explicitly. |
 | `metric` | required | Output score to compare. See metric contract below. |
@@ -30,7 +36,55 @@ A metric is a `TokenMargin`, `SequenceLogProb`, or a callable `metric(logits)` r
 
 For selected residual `h` and source `h_source`, differentiate the batch-summed metric with respect to the receiver residual and compute `(h_source - h) * gradient`. Sum hidden dimensions for `token_scores[L,B,T]`, then selected batch/token positions for `estimated_effect[L]`. Masked positions have zero score. The difference, products and sums use at least FP32 for FP16/BF16 residuals and preserve FP64; the gradient itself is taken in the model's native dtype. The estimate is **batch-summed**; compare against `exact.effect.sum(-1)` for a batched exact experiment, rather than one arbitrary batch row.
 
-The source forward provides the activation difference; the receiver replay requires gradients. Do not wrap this call in `torch.no_grad()` or inference mode. Frozen model weights are allowed: the method differentiates retained activations without training model parameters. Large changes and nonlinear interactions can make the estimate differ in magnitude or sign from actual replacements.
+The ordinary first-order scan runs the receiver and source once each and uses
+one reverse pass for all selected residual layers. Frozen weights are supported;
+parameter gradients and training flags are preserved. Inference mode is not
+supported for gradient methods. Large finite replacements can differ from the
+local estimate in magnitude or sign; use the optional IG variant or measured
+patching to investigate those cases.
+
+### Optional integrated gradients
+
+```python
+integrated = probe.causal.attribute(
+    layers=[layer], tokens="visual",
+    estimator="integrated_gradients", ig_steps=8,
+).run(inputs, source=source, metric=metric)
+```
+
+IG moves selected activations from receiver to source along a straight path,
+using trapezoidal integration. It also returns batch-summed `baseline_score`,
+`intervention_score`, `effect`, and `completeness_error` for each layer. The last
+field is the returned estimate minus the measured endpoint effect. The endpoint
+matches `causal.patch` with the same layers, selection and control mode.
+
+For `L` selected layers and `m` intervals, IG uses `2 + L * (m + 1)` forwards
+and `L * (m + 1)` reverse passes. Result metadata records execution counts.
+Increasing intervals refines the numerical integral; native precision can limit
+accuracy. The total effect check does not establish individual token rankings.
+This variant concerns residual replacement; [EAP-IG](eap_ig.md) scores declared
+computational edges. They share numerical integration code, not intervention
+semantics.
+
+### Controlling additional visual inputs
+
+Set `control_visual_bypass=True` on both the estimate and its measured
+`causal.patch` comparison. Qwen3-VL then includes the selected positions in later
+DeepStack additions. Gemma 4 includes remaining PLE and already-produced shared
+K/V consumed downstream. See [activation patching](activation_patching.md#controlling-additional-visual-inputs)
+for the exact scope.
+
+First-order estimates include every replaced input. IG interpolates those
+inputs jointly with one shared progress value. A shared K/V tensor has one
+gradient target even when several layers read it. `token_scores` includes all
+components; `residual_token_scores` and `bypass_token_scores` expose their split.
+K/V scores are assigned to their declared key positions. Layer metadata lists
+the actual replaced input sites.
+
+Controlled first-order estimates with additional inputs replay each layer's
+replacement separately to hold the edited states independent. Residual-only
+layers still share a reverse pass. The ordinary two-forward optimization does
+not change these joint-intervention derivatives.
 
 Install `pip install "vlmprobe[transformers,visualization]"`. The following block is complete: it loads GPT-2, constructs an author-published IOI prompt pair, checks candidate tokenization, runs the methods, saves results, and draws the built-in plots. First use downloads GPT-2 (about 0.5 GB); CPU works and CUDA is faster. No method training is needed. `VLM_PROBING_MODEL` can point to an existing local checkpoint.
 

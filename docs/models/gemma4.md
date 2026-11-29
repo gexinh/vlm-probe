@@ -101,7 +101,8 @@ whose weights match it, and check `output_loading_info=True`.
 | Attention Lens | Calibrated projected-head readout before post-attention RMSNorm |
 | Attention profile, Grad-CAM, ATTATTR | All decoder layers with eager attention and, where needed, an explicit target |
 | Rollout, relevance, TAM, head-weighted Beyond Intuition | Eager attention up to the [last layer that reads its own K/V](#residual-interventions-and-propagation); TAM/Beyond Intuition integrate processed image inputs |
-| Residual patching, attribution patching, steering and SAE binding | Sites capture complete block outputs, including PLE and layer scaling; [these edits have architecture limits](#residual-interventions-and-propagation) |
+| Residual patching and attribution patching | Complete block outputs; optional control of remaining PLE and shared K/V inputs |
+| Steering and SAE binding | Complete block outputs; [residual-route limits apply](#residual-interventions-and-propagation) |
 | Knockout, temperature and probability reweighting | Actual eager scores/probabilities, including K/V-sharing layers |
 | Joint steering generation | Uncached full-prefix greedy replay, one unpadded example |
 | IOI path patching and fixed-scale head logit attribution | Not declared: post-attention normalization couples heads, and K/V may be shared |
@@ -158,16 +159,44 @@ not expose attention matrices or score/probability interventions.
 
 ## Residual interventions and propagation
 
-Two routes bypass the residual stream, so it does not determine all downstream
-computation. `describe()["notes"]`, `ResidualInterventionWarning` and
-`result.metadata["applicability"]` declare the limits for each configuration.
+Two routes bypass the residual stream, so a residual alone does not determine
+all downstream computation:
 
 - **Per-layer inputs.** PLE is computed from the merged input embeddings, so
-  image features reach every block outside the residual stream. Paired patching
-  keeps the receiver's per-layer inputs.
+  image features reach every block outside the residual stream.
 - **Shared K/V.** Layers after the sharing point reuse K/V stored by earlier
-  layers instead of reading the current residual stream. A residual edit at or
-  after the last layer that reads its own K/V cannot reach any other position.
+  layers instead of reading the current residual stream. This sharing occurs
+  within a forward even with `use_cache=False`.
+
+Patching and attribution default to `control_visual_bypass=False`, retaining
+these receiver inputs. `describe()["notes"]`, `ResidualInterventionWarning` and
+`result.metadata["applicability"]` describe that residual-only intervention.
+
+With `control_visual_bypass=True`, the adapter also replaces remaining PLE
+inputs and previously produced K/V at every later shared consumer. K/V produced
+after the selected residual is recomputed from the intervened stream. Both
+exact patching and attribution use this same joint replacement:
+
+```python
+method = probe.causal.patch(
+    layers=[0], tokens="all", control_visual_bypass=True,
+)
+attribution = probe.causal.attribute(
+    layers=[0], tokens="all", control_visual_bypass=True,
+    estimator="integrated_gradients", ig_steps=32,
+)
+# Each method runs on aligned inputs with source=source and metric=metric.
+```
+
+The estimator choice is independent of bypass control: `"first_order"` is the
+default; `"integrated_gradients"` integrates the residual and all controlled
+inputs together. See the [attribution guide](../methods/attribution_patching.md).
+
+All-token replacement can restore the source continuation when text, positions
+and image geometry match in an uncached evaluation. A visual-token or bbox mask
+also restricts PLE and K/V replacement to those positions; it does not replace
+the whole source state. At the final residual there are no remaining inputs
+to control, and a local edit still affects only its own output positions.
 
 | Checkpoint config | PLE | Shared K/V layers | Last layer reading its own K/V |
 | --- | --- | --- | --- |
@@ -175,8 +204,8 @@ computation. `describe()["notes"]`, `ResidualInterventionWarning` and
 | E4B | Yes | 18 of 42 | 23 |
 | 26B-A4B, 31B | No | None | Every layer |
 
-Read residual-edit sweeps with these routes in mind. In a shared-K/V stack,
-editing only visual residual positions after the K/V boundary cannot change a
+In a residual-only sweep through a shared-K/V stack, editing visual residual
+positions after the K/V boundary cannot change a
 different answer position through later attention. A zero effect there does not
 show that late layers ignore the image: they still read previously stored visual
 K/V. Attention interventions such as knockout act directly on those reads.
@@ -203,9 +232,10 @@ local/global head dimensions, alternative K=V attention, padding, soft-capping
 and bidirectional visual support. They check FP32/BF16 native logit and
 gradient parity, final readout equality, layout alignment, self-patching,
 nonzero causal effects, frozen parameter gradients, hook cleanup and state
-restoration after exceptions. They also check that residual restoration fails
-exactly when a bypass is declared and that edits past the K/V boundary have an
-exact zero effect at other positions. Separate CI jobs retain Transformers 5.3.
+restoration after exceptions. Residual controls check source restoration with
+PLE and shared K/V, regional masks, shared-consumer gradient accounting, and
+integrated estimates against exact joint patches. Residual-only tests retain
+the bypass and position-local checks. Separate CI jobs retain Transformers 5.3.
 
 These reproducible checks provide **architecture validation with random tiny
 models**, rather than pretrained task evaluation. They also verify native

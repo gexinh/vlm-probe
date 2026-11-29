@@ -123,6 +123,49 @@ class HeadSite:
                          f"or [B,T,{self.heads},{self.head_dim}], got {tuple(value.shape)}")
 
 
+@dataclass(frozen=True)
+class ResidualInput:
+    """One independently replaceable input, possibly read at several sites.
+
+    Layouts are expanded sequence [B,T,D], packed visual [N,D], or K/V
+    [B,H,T,D]. Multiple sites share a single replacement and gradient target.
+    """
+
+    sites: tuple[str, ...]
+    layout: str = "sequence"
+
+    def __post_init__(self):
+        if (not isinstance(self.sites, tuple) or not self.sites
+                or any(not isinstance(s, str) or not s for s in self.sites)
+                or len(set(self.sites)) != len(self.sites)):
+            raise ValueError("ResidualInput.sites must be distinct nonempty hook names")
+        if self.layout not in ("sequence", "packed_visual", "kv"):
+            raise ValueError("ResidualInput.layout must be sequence, packed_visual, or kv")
+
+    def mask(self, selected, layout, value):
+        """Map expanded token selection to the declared physical tensor."""
+        selected = selected.to(value.device)
+        shape = tuple(layout.valid.shape)
+        if self.layout == "sequence" and value.ndim == 3 and tuple(value.shape[:2]) == shape:
+            return selected[..., None]
+        if self.layout == "kv" and value.ndim == 4 and (value.shape[0], value.shape[2]) == shape:
+            return selected[:, None, :, None]
+        if self.layout == "packed_visual" and layout.visual is not None:
+            visual = layout.visual.to(value.device)
+            if value.ndim == 2 and value.shape[0] == int(visual.sum()):
+                return selected[visual][:, None]
+        raise CapabilityError(f"{self.layout} residual input does not match the token layout")
+
+    def token_scores(self, attribution, layout):
+        if self.layout == "sequence":
+            return attribution.sum(-1)
+        if self.layout == "kv":
+            return attribution.sum((1, 3))
+        scores = attribution.new_zeros(layout.valid.shape)
+        scores[layout.visual.to(scores.device)] = attribution.sum(-1)
+        return scores
+
+
 @dataclass
 class MJSpec:
     """Audited MJ-Lens transport sites and output dictionaries.
@@ -218,6 +261,13 @@ class ModelSpec:
     # retains the legacy declaration; e.g. causal text with bidirectional image
     # blocks is explicitly mixed, with causal_attention left as None.
     attention_pattern: str | None = None
+    # Specific residual sites with later external inputs, e.g. early DeepStack
+    # injections. Add to the global residual_bypass declaration without widening
+    # its boolean contract. Keep appended to preserve positional construction.
+    residual_bypass_layers: frozenset[int] = field(default_factory=frozenset)
+    # A complete declaration of the remaining inputs for each residual cut.
+    # An empty mapping explicitly declares that no additional input is needed.
+    residual_inputs: dict[int, dict[str, ResidualInput]] = field(default_factory=dict)
 
     def validate(self, sites):
         if self.causal_attention is not None and type(self.causal_attention) is not bool:
@@ -233,6 +283,11 @@ class ModelSpec:
                                  f"spec.causal_attention={self.causal_attention!r}")
         if type(self.residual_bypass) is not bool:
             raise TypeError("spec.residual_bypass must be bool")
+        if not isinstance(self.residual_bypass_layers, frozenset):
+            raise TypeError("spec.residual_bypass_layers must be a frozenset of residual layer indices")
+        if any(type(i) is not int or i < 0 or i not in self.residuals
+               for i in self.residual_bypass_layers):
+            raise ValueError("spec.residual_bypass_layers must contain nonnegative residual layer indices")
         if self.last_stream_kv_layer is not None and (
                 type(self.last_stream_kv_layer) is not int or self.last_stream_kv_layer not in self.residuals):
             raise ValueError("spec.last_stream_kv_layer must be a residual layer index or None")
@@ -243,6 +298,19 @@ class ModelSpec:
         mappings = (self.residuals, self.attentions, self.attention_scores, self.heads, self.edges,
                     self.attention_inputs, self.attention_values, self.attention_supports)
         names = {name for mapping in mappings for name in mapping.values()}
+        if not isinstance(self.residual_inputs, dict):
+            raise TypeError("spec.residual_inputs must be a dictionary")
+        for layer, inputs in self.residual_inputs.items():
+            if type(layer) is not int or layer not in self.residuals or not isinstance(inputs, dict):
+                raise ValueError("residual_inputs must map residual layers to named inputs")
+            seen = {self.residuals[layer]}
+            for name, point in inputs.items():
+                if not isinstance(name, str) or not name or name == "residual" or not isinstance(point, ResidualInput):
+                    raise ValueError("residual_inputs requires named ResidualInput declarations")
+                if seen.intersection(point.sites):
+                    raise ValueError("residual inputs must use disjoint hook sites")
+                seen.update(point.sites)
+                names.update(point.sites)
         if self.embeddings is not None:
             names.add(self.embeddings)
         for mapping in (self.path_heads, *self.path_qkv.values()):

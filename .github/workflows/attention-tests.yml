@@ -115,6 +115,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_attention*.py' -v
           python -m unittest discover -s tests -p 'test_causal*.py' -v
+          python -m unittest discover -s tests -p 'test_adapter*.py' -v
           python -m unittest discover -s tests -p test_metric_analysis_precision.py -v
           python -m unittest discover -s tests -p test_gradcam_support.py -v
           python -m unittest discover -s tests -p test_consumed_attention.py -v

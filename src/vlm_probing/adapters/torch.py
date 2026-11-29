@@ -18,10 +18,15 @@ from .spec import ModelSpec
 
 @dataclass(frozen=True)
 class HookPoint:
-    """Container selector, followed by an optional disjoint last-axis slice."""
+    """Container path, followed by an optional disjoint last-axis slice.
+
+    A tuple selector traverses nested containers. Input paths beginning with a
+    string select keyword arguments; paths beginning with an integer select
+    positional arguments. Replacements copy the containers along that path.
+    """
     module: str
     kind: Literal["input", "output"] = "output"
-    selector: int | str | None = None
+    selector: int | str | tuple[int | str, ...] | None = None
     tensor_slice: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
@@ -29,6 +34,10 @@ class HookPoint:
             raise ValueError("kind must be input or output")
         if self.kind == "input" and self.selector is None:
             raise ValueError("Input hooks require a positional index or keyword selector")
+        if self.selector is not None:
+            path = self.selector if isinstance(self.selector, tuple) else (self.selector,)
+            if not path or any(type(key) not in (int, str) for key in path):
+                raise TypeError("selector must be an int, str, or nonempty tuple of int/str keys")
         if self.tensor_slice is not None:
             if (not isinstance(self.tensor_slice, tuple) or len(self.tensor_slice) != 2
                     or any(type(i) is not int for i in self.tensor_slice)
@@ -81,29 +90,47 @@ class TorchModelAdapter(BaseModelAdapter):
         points = list(self.sites.values())
         for i, left in enumerate(points):
             for right in points[i + 1:]:
-                if (left.module, left.kind, left.selector) != (right.module, right.kind, right.selector):
+                if (left.module, left.kind) != (right.module, right.kind):
+                    continue
+                lp, rp = self._path(left.selector), self._path(right.selector)
+                # Input positional and keyword containers are separate roots.
+                if left.kind == "input" and isinstance(lp[0], str) != isinstance(rp[0], str):
+                    continue
+                common = min(len(lp), len(rp))
+                if lp[:common] != rp[:common]:
                     continue
                 a, b = left.tensor_slice, right.tensor_slice
-                if a is None or b is None or max(a[0], b[0]) < min(a[1], b[1]):
+                if len(lp) != len(rp) or a is None or b is None or max(a[0], b[0]) < min(a[1], b[1]):
                     raise ValueError("Overlapping aliases for the same hook tensor are ambiguous")
 
     @staticmethod
-    def _extract(value: Any, selector: int | str | None) -> Tensor:
-        tensor = value if selector is None else value[selector]
+    def _path(selector: int | str | tuple[int | str, ...] | None) -> tuple:
+        if selector is None:
+            return ()
+        return selector if isinstance(selector, tuple) else (selector,)
+
+    @classmethod
+    def _extract(cls, value: Any, selector: int | str | tuple[int | str, ...] | None) -> Tensor:
+        tensor = value
+        for key in cls._path(selector):
+            tensor = tensor[key]
         if not isinstance(tensor, Tensor):
             raise TypeError("The selected hook value is not a Tensor")
         return tensor
 
-    @staticmethod
-    def _replace(value: Any, selector: int | str | None, tensor: Tensor) -> Any:
-        if selector is None:
+    @classmethod
+    def _replace(cls, value: Any, selector: int | str | tuple[int | str, ...] | None, tensor: Tensor) -> Any:
+        path = cls._path(selector)
+        if not path:
             return tensor
+        key = path[0]
+        replacement = cls._replace(value[key], path[1:], tensor)
         if isinstance(value, tuple):
             items = list(value)
-            items[selector] = tensor
+            items[key] = replacement
             return type(value)(*items) if hasattr(value, "_fields") else tuple(items)
-        result = copy.copy(value)
-        result[selector] = tensor
+        result = value.clone() if isinstance(value, Tensor) else copy.copy(value)
+        result[key] = replacement
         return result
 
     def run(self, inputs: Mapping[str, Any], *, capture: Iterable[str] = (),
@@ -154,7 +181,7 @@ class TorchModelAdapter(BaseModelAdapter):
 
         def input_hook(name: str, spec: HookPoint):
             def hook(module, args, kwargs):
-                keyword = isinstance(spec.selector, str)
+                keyword = isinstance(self._path(spec.selector)[0], str)
                 value = kwargs if keyword else args
                 edited = edit_tensor(name, spec, self._extract(value, spec.selector))
                 replaced = self._replace(value, spec.selector, edited)

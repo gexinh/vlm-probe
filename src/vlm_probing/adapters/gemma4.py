@@ -8,7 +8,7 @@ from importlib.metadata import version
 import torch
 
 from .hf_attention import install_eager_taps
-from .spec import CapabilityError, ModelSpec, TokenLayout
+from .spec import CapabilityError, ModelSpec, ResidualInput, TokenLayout
 from .torch import HookPoint, ModelReadout, TorchModelAdapter
 
 
@@ -105,6 +105,39 @@ def make_adapter(model):
     shared = [i for i, layer in enumerate(layers) if layer.self_attn.is_kv_shared_layer]
     last_stream_kv_layer = shared[0] - 1 if shared else None
     per_layer_inputs = bool(decoder.config.hidden_size_per_layer_input)
+    residual_inputs = {}
+    ple_sites, kv_sites = {}, {}
+    if per_layer_inputs:
+        for consumer in range(1, len(layers)):
+            site = f"per_layer_input.{consumer}"
+            sites[site] = HookPoint(f"{prefix}.layers.{consumer}", kind="input", selector=1)
+            ple_sites[consumer] = site
+    for consumer in shared:
+        producer = layers[consumer].self_attn.kv_shared_layer_index
+        for component, offset in (("key", 0), ("value", 1)):
+            name = f"shared_kv.{producer}.{component}"
+            site = f"{name}.to.{consumer}"
+            sites[site] = HookPoint(
+                f"{prefix}.layers.{consumer}.self_attn", kind="input",
+                selector=("shared_kv_states", producer, offset),
+            )
+            kv_sites.setdefault((producer, name), []).append((consumer, site))
+    for layer in range(len(layers) - 1):
+        remaining = {
+            f"per_layer_input.{consumer}": ResidualInput((site,))
+            for consumer, site in ple_sites.items() if consumer > layer
+        }
+        for (producer, name), consumers in kv_sites.items():
+            # Only state produced before the residual cut bypasses it. Future
+            # K/V must be recomputed from the intervened stream, not frozen.
+            if producer <= layer:
+                reads = tuple(site for consumer, site in consumers if consumer > layer)
+                if reads:
+                    remaining[name] = ResidualInput(reads, layout="kv")
+        # An empty declaration confirms that this cut has no already-produced
+        # bypass state; it differs from an unknown or unsupported control.
+        if per_layer_inputs or shared:
+            residual_inputs[layer] = remaining
     mixed_attention = decoder.config.use_bidirectional_attention == "vision"
     notes = (
         f"Gemma 4 image/text or text-only forwards; Transformers {installed}; uncached full sequence.",
@@ -120,11 +153,11 @@ def make_adapter(model):
         "Audio, video, MoE checkpoints, automatic image grids, quantization, sharding and compiled execution are not validated.",
     )
     if per_layer_inputs:
-        notes += ("Per-layer inputs derive from merged input embeddings and enter every block outside the residual stream, so paired residual patching does not restore the source run.",)
+        notes += ("Per-layer inputs derive from merged input embeddings and enter every block outside the residual stream; residual-only replacement leaves those inputs unchanged. Controlled replacement includes their remaining consumers.",)
     if mixed_attention:
         notes += ("Mixed attention: sliding layers allow bidirectional visual blocks while text and global attention remain causal. Ordinary Jacobian Lens is not declared because its causal-continuation estimator does not cover this mask.",)
     if shared:
-        notes += (f"Layers from {shared[0]} reuse stored K/V: residual edits from layer {last_stream_kv_layer} cannot reach other positions, and propagation methods stop at layer {last_stream_kv_layer}.",)
+        notes += (f"Layers from {shared[0]} reuse stored K/V: residual-only edits from layer {last_stream_kv_layer} cannot reach other positions, and propagation methods stop at layer {last_stream_kv_layer}. Controlled replacement also edits previously produced K/V at all remaining shared consumers.",)
     spec = ModelSpec(
         residuals=residuals, heads=heads, embeddings="embeddings",
         input_embeddings=decoder.embed_tokens.weight, layout=layout, project_heads=project_heads,
@@ -136,6 +169,7 @@ def make_adapter(model):
         attention_pattern="mixed" if mixed_attention else "causal",
         last_stream_kv_layer=last_stream_kv_layer,
         residual_bypass=per_layer_inputs or bool(shared),
+        residual_inputs=residual_inputs,
     )
     model_id = getattr(model.config, "_name_or_path", "") or type(model).__name__
     return Gemma4Adapter(
