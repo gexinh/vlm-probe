@@ -19,32 +19,42 @@ also includes the Explorer at `explorer/`.
 
 ## Read the views
 
-| Family | Included experiments |
+The four family buttons, experiment selector, and method checkboxes share one
+comparison page. Images and word readouts appear first; numerical details and
+experiment sources remain below them.
+
+| Family | What to explore |
 | --- | --- |
-| Attention | Two LLaVA/GQA cases with eight archived methods and an annotated reference image. Compare the share of absolute signal in the target with the fraction of the input grid covered by the annotation. Inspect aligned patches, change measured layers, or open the original boxed image at full size. |
-| Lens | Compare complete-answer probability and answer-token ranks at matched layers. Inspect EmbedLens lexical similarity and fragments or Patchscope scores in the target prompt. |
-| Causal | See the measured activation patching curve and gradient estimate on the same axis, including a layer where their signs differ. Inspect the underlying token-level effects in the individual method panels. |
-| Sparse autoencoders | See held-out DINO feature localization, published feature overlays, and feature deletion against its reconstruction control. Rank 14 SAE recipe runs on the same small random ViT by reconstruction error or sparsity. |
+| Attention | Compare eight methods on two LLaVA/GQA images. Overlay maps on the original image, switch measured layers, and inspect aligned patches. Single-layer maps and propagation across layers are labeled separately. |
+| Lens | Read Logit/Tuned vocabulary pieces through successive layers, inspect EmbedLens patch words, or compare Patchscope readouts. The two Qwen2.5-VL MJ-Lens cases show Top-5 words at four layers for the annotated region or an individual image patch. |
+| Causal | Compare the original photograph and gray source, then change the decoder layer to see the measured before/after answer probability alongside a signed patch-level gradient estimate. The shared curve below compares measured and estimated effects. |
+| Sparse autoencoders | Inspect six frozen visual-encoder dictionaries on four photographs, or five decoder configurations on three image/question examples. Decoder cards combine spatial attribution with the answer contrast before and after feature deletion and a random-group control. The existing DINO and recipe tutorials remain available in the experiment selector. |
 
-**Signal focus** highlights the highest-magnitude patches covering at least
-the selected fraction of each map’s absolute signal. It keeps tied patches
-at the cutoff and rings a unique peak. Gold shows positive signal and
-blue shows negative signal. The solid mint box shows the original
-annotation and the dashed outline shows the target patches counted in
-the score. Overlay and heatmap views retain independent color scales in
-their measurement units.
+**Overlay** keeps the photograph visible. Blue indicates positive values; orange
+indicates negative values in signed maps. The orange box marks the annotated
+object. **Strong regions** highlights the patches covering at least the chosen
+share of absolute signal, retaining ties. Use **Signal** to inspect positive or
+negative contributions separately. A zero map remains visibly labeled.
 
-The Attention ranking groups maps by layer, input geometry, and annotated
-region. Each bar shows the share of absolute signal on target patches. The
-uniform baseline is the share of native patches in the region, and the
-difference from that baseline is shown in percentage points. Select a
-ranked method to inspect its map. The Layer control switches maps with
-measurements at that layer and shows separate rankings for the measured
-layers in view.
+Attention statistics appear below the maps, grouped by layer scope and input
+geometry. They describe spatial concentration in this example, not method
+quality. Positive and negative attribution shares are separate. Hovering or
+pinning a patch synchronizes its coordinates across maps with matching geometry.
 
-The DINO notebook includes the rendered maps and evaluation measurements.
-Patch-level hover uses numerical arrays when the experiment provides them.
-Expand **Experiment settings and source** for the protocol and archived source.
+Lens words are vocabulary readouts at the displayed positions; they are not
+free-running generated answers. EmbedLens entries without decoded text retain
+their original vocabulary IDs. MJ-Lens uses the archived calibration fit and
+shows its region and patch readouts directly.
+
+The SAE visual-encoder examples have image-only inputs. Decoder examples use
+images and questions; their positive attribution maps and feature deletion
+scores describe the same selected feature group. The native crop and grid are
+retained for each checkpoint. Feature activity and decoder attribution have
+different units, and map colors are scaled independently.
+
+Expand **Details** for exact values or **Experiment settings and source** for
+the recorded protocol. Changing selectors displays archived measurements; it
+does not launch model inference.
 
 ## Bring your own result
 
@@ -78,5 +88,13 @@ its effect scores.
 python3 explorer/build_examples.py
 ```
 
-The generator reads measured outputs already tracked under
-`demos/snapshots/`, `demos/`, and `docs/assets/tutorials/`.
+The generator reads tracked notebook outputs, `demos/snapshots/` (including the
+MJ-Lens region readouts), and `explorer/data/sae-examples.json`. It requires no
+model weights or report cache.
+
+`build_report_examples.py` separately exports the frozen SAE figure caches,
+native RGB previews, signed attribution arrays, feature IDs and deletion scores.
+Its path options accept the original report artifacts. The resulting JSON and
+images are included in the repository, so rebuilding the site never requires
+those local caches. Source checksums and native image geometry are retained in
+the export. No model is trained or rerun during either export.

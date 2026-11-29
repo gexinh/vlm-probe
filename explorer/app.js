@@ -2,15 +2,12 @@ import { renderChart } from "./charts.js";
 import { validateBundle, sourceHref, families } from "./bundle.js";
 import { renderSpatial } from "./spatial.js";
 import { renderEvidence } from "./evidence.js";
-import { compareLocalization, renderAttentionSummary } from "./attention-summary.js";
+import { compareLocalization, renderAttentionSummary, scopeLabel } from "./attention-summary.js";
 
 const byId = id => document.getElementById(id);
 const repository = document.querySelector(".header-link").href;
 const colors = ["#365bca", "#1e8270", "#b66047", "#754fc0", "#963e78", "#35798d"];
 const referenceKey = Symbol("reference");
-const percent = new Intl.NumberFormat("en", {
-  style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1,
-});
 const ui = {
   families: byId("families"), caseSelect: byId("case-select"), summary: byId("case-summary"),
   description: byId("family-description"), comparison: byId("comparison"), comparisonTitle: byId("comparison-title"),
@@ -20,6 +17,7 @@ const ui = {
   source: byId("case-source"), toolbar: byId("map-toolbar"), modes: byId("map-modes"), scaleNote: byId("map-scale-note"),
   localization: byId("localization"), evidence: byId("evidence"), focusField: byId("focus-field"), focus: byId("focus-fraction"),
   referenceDialog: byId("reference-dialog"), original: byId("reference-original"),
+  sign: byId("signal-sign"), signField: byId("sign-field"),
   layer: byId("layer-select"), layerField: byId("layer-field"), opacity: byId("opacity"),
   opacityField: byId("opacity-field"), opacityValue: byId("opacity-value"), grid: byId("show-grid"),
   boxes: byId("show-boxes"), boxesField: byId("boxes-field"), file: byId("import-input"),
@@ -36,7 +34,7 @@ const state = {
   evidenceMetric: null,
   layer: null,
   options: {
-    mode: "focus", focusFraction: Number(ui.focus.value), opacity: Number(ui.opacity.value) / 100,
+    mode: "overlay", sign: "all", focusFraction: Number(ui.focus.value), opacity: Number(ui.opacity.value) / 100,
     grid: ui.grid.checked, boxes: ui.boxes.checked,
   },
 };
@@ -100,7 +98,7 @@ function renderSummary(c) {
   input.append(node("p", "sample-label", label), node("p", "sample-prompt", c.prompt || c.title));
   if (c.target) {
     const target = node("p", "sample-answer");
-    target.append(node("span", "", state.family === "sae" ? "Feature source" : "Target"), node("strong", "", c.target));
+    target.append(node("span", "", c.targetLabel || (state.family === "sae" ? (c.id.includes("decoder") ? "Reference answer" : "Feature source") : "Target")), node("strong", "", c.target));
     input.append(target);
   }
   const meta = node("dl", "case-meta");
@@ -206,29 +204,6 @@ function showLayer(method, layer) {
   if (index >= 0) state.views.set(method.id, index);
 }
 
-function shareDisplay(value, label, baseline) {
-  const display = node("div", "map-share");
-  const content = node("div", "map-share-content");
-  content.append(node("strong", "map-share-value", Number.isFinite(value) ? percent.format(value) : "No signal"),
-    node("span", "map-share-label", label));
-  display.append(content);
-  if (Number.isFinite(value)) {
-    const track = node("div", "map-share-track");
-    const fill = node("span", "map-share-fill");
-    fill.style.width = `${100 * value}%`;
-    track.append(fill);
-    if (Number.isFinite(baseline)) {
-      const marker = node("span", "map-share-baseline");
-      marker.style.left = `${100 * baseline}%`;
-      marker.title = `Uniform baseline · ${percent.format(baseline)}`;
-      track.append(marker);
-    }
-    track.setAttribute("aria-hidden", "true");
-    display.append(track);
-  }
-  return display;
-}
-
 function targetPatchesFor(view) {
   const annotation = state.case.localization;
   if (view.localization && annotation?.gridShape[0] === view.values.length
@@ -283,7 +258,7 @@ function renderFigure(view) {
   return figure;
 }
 
-function openReference(image) {
+function imageFrame(image, labels = true) {
   const frame = node("div", "original-frame");
   const photo = node("img");
   photo.src = image.src;
@@ -295,11 +270,29 @@ function openReference(image) {
     region.style.top = `${100 * box.y / image.height}%`;
     region.style.width = `${100 * box.width / image.width}%`;
     region.style.height = `${100 * box.height / image.height}%`;
-    if (box.label) region.append(node("span", "", box.label));
+    if (labels && box.label) region.append(node("span", "", box.label));
     frame.append(region);
   }
-  ui.original.replaceChildren(frame);
+  return frame;
+}
+
+function openReference(image) {
+  ui.original.replaceChildren(imageFrame(image));
   ui.referenceDialog.showModal();
+}
+
+function transitionAtLayer(view) {
+  if (view.type !== "transition" || !Number.isFinite(state.layer) || !view.x.every(Number.isFinite)) return view;
+  let index = view.x.indexOf(state.layer);
+  if (index >= 0) return { ...view, defaultIndex: index };
+  // A map may exist at a layer without an intervention rerun at that layer.
+  const x = [...view.x, state.layer].sort((a, b) => a - b);
+  index = x.indexOf(state.layer);
+  return { ...view, x, defaultIndex: index,
+    series: view.series.map(trace => ({ ...trace,
+      values: x.map(layer => layer === state.layer ? null : trace.values[view.x.indexOf(layer)]),
+    })),
+  };
 }
 
 function renderPanelBody(body, method, view, index) {
@@ -309,7 +302,12 @@ function renderPanelBody(body, method, view, index) {
     body.append(map.host);
   } else {
     if (method.views.length === 1) body.append(node("p", "view-title", view.title));
-    body.append(view.type === "figure" ? renderFigure(view) : renderChart(view));
+    body.append(view.type === "figure" ? renderFigure(view)
+      : renderChart(transitionAtLayer(view)));
+  }
+  if (state.family === "sae" && view.type === "spatial") {
+    const change = method.views.find(item => item.type === "transition");
+    if (change) body.append(renderChart(change));
   }
   if (view.localization) {
     const settings = node("details", "map-method-details");
@@ -329,7 +327,7 @@ function renderPanelBody(body, method, view, index) {
   if (description) body.append(node("p", "view-description", description));
 }
 
-function buildPanel(method, index, leaders) {
+function buildPanel(method, index) {
   const view = currentView(method);
   const panel = node("article", "panel");
   panel.id = `method-panel-${index}`;
@@ -337,18 +335,16 @@ function buildPanel(method, index, leaders) {
   panel.setAttribute("aria-label", method.label);
   panel.dataset.method = method.id;
   panel.style.setProperty("--panel-accent", colors[index % colors.length]);
-  if (leaders?.has(method.id)) panel.dataset.leader = "true";
   const header = node("header", "panel-header");
   const heading = node("div", "panel-heading");
   const accent = node("span", "panel-accent");
   accent.setAttribute("aria-hidden", "true");
   heading.append(accent, node("h3", "", method.label));
   if (view.localization) {
-    if (Number.isFinite(view.layer)) heading.append(node("span", "map-layer-tag", `L${view.layer}`));
-    const { zeroMap, massFraction, areaFraction } = view.localization;
-    header.append(heading, shareDisplay(zeroMap ? null : massFraction, "on target patches", areaFraction));
+    if (Number.isFinite(view.layer)) heading.append(node("span", "map-layer-tag", scopeLabel(view)));
+    header.append(heading);
   } else {
-    if (view.unit) heading.append(node("span", "metric-tag", view.unit));
+    if (view.unit) heading.append(node("span", "metric-tag", view.display === "probability" ? "answer probability" : view.unit));
     header.append(heading);
     if (method.description) header.append(node("p", "panel-description", method.description));
   }
@@ -366,7 +362,13 @@ function buildPanel(method, index, leaders) {
     select.value = state.views.get(method.id) || 0;
     select.addEventListener("change", () => {
       state.views.set(method.id, Number(select.value));
-      state.layer = null;
+      if (state.family === "causal") {
+        const selected = currentView(method);
+        if (selected.type === "spatial" && Number.isFinite(selected.layer)) {
+          state.layer = selected.layer;
+          for (const other of activeMethods()) showLayer(other, state.layer);
+        }
+      } else state.layer = null;
       renderPanels();
       byId(select.id).focus({ preventScroll: true });
     });
@@ -388,7 +390,7 @@ function buildReference({ view, image }) {
   heading.append(node("span", "panel-accent"), node("h3", "", "Reference image"));
   header.append(heading);
   if (view.localization) {
-    header.append(shareDisplay(view.localization.areaFraction, "of patches touch box"));
+    header.append(node("p", "panel-description", "Original image and annotated region"));
   } else {
     header.append(node("p", "panel-description", "Model input"));
   }
@@ -397,11 +399,40 @@ function buildReference({ view, image }) {
   state.maps.set(referenceKey, map);
   body.append(map.host);
   const original = state.case.image;
-  if (original?.src === image.src && !original.content) {
+  if (original && !original.content) {
     const button = node("button", "reference-open", "View original image");
     button.type = "button";
     button.addEventListener("click", () => openReference(original));
     body.append(button);
+  }
+  panel.append(header, body);
+  return panel;
+}
+
+function buildInput(c) {
+  const panel = node("article", "panel reference-panel");
+  const header = node("header", "panel-header");
+  header.append(node("h3", "", "Input image"));
+  const body = node("div", "panel-body input-pair");
+  function photo(image, caption) {
+    const figure = node("figure", "input-figure");
+    const button = node("button", "reference-open", "Inspect original + box");
+    button.type = "button";
+    button.addEventListener("click", () => openReference(image));
+    figure.append(imageFrame(image, image.boxes?.length === 1), node("figcaption", "", caption), button);
+    return figure;
+  }
+  body.append(photo(c.image, c.referenceImage || c.reference ? "Original input" : "Original photograph"));
+  if (c.referenceImage) body.append(photo(c.referenceImage, "Reference input"));
+  else if (c.reference?.kind === "solid") {
+    const figure = node("figure", "input-figure input-reference");
+    const source = node("div", "input-source");
+    source.style.aspectRatio = `${c.image.width} / ${c.image.height}`;
+    source.style.backgroundColor = c.reference.color;
+    source.setAttribute("role", "img");
+    source.setAttribute("aria-label", c.reference.label);
+    figure.append(source, node("figcaption", "", c.reference.label));
+    body.append(figure);
   }
   panel.append(header, body);
   return panel;
@@ -428,9 +459,10 @@ function renderPanels() {
   const maps = mapInfo();
   const reference = state.family === "attention" ? maps.find(map => map.image) : null;
   const result = compareLocalization(maps, state.layer);
-  const panels = methods.map(method => buildPanel(method, state.case.methods.indexOf(method), result?.leaders));
+  const panels = methods.map(method => buildPanel(method, state.case.methods.indexOf(method)));
   if (reference) panels.unshift(buildReference(reference));
-  ui.summary.querySelector(".sample-media").hidden = !state.case.image || Boolean(reference);
+  else if (state.case.image) panels.unshift(buildInput(state.case));
+  ui.summary.querySelector(".sample-media").hidden = true;
   ui.panels.dataset.count = panels.length;
   ui.panels.dataset.family = state.family;
   ui.panels.dataset.layout = panels.length > 4 ? "gallery" : "comparison";
@@ -451,6 +483,7 @@ function mapInfo() {
 function updateToolbar(maps) {
   ui.toolbar.hidden = !maps.length;
   ui.mapsHeading.hidden = !maps.length;
+  ui.mapsHeading.textContent = state.family === "causal" ? "Compare intervention effects" : "Compare maps";
   ui.scaleNote.hidden = !maps.length;
   ui.layerNote.hidden = true;
   if (!maps.length) return;
@@ -458,6 +491,7 @@ function updateToolbar(maps) {
   const canOverlay = maps.some(map => map.image);
   for (const button of ui.modes.children) button.hidden = !canOverlay && button.dataset.mode !== "heatmap";
   ui.boxesField.hidden = !maps.some(map => map.image?.boxes?.length);
+  ui.signField.hidden = !maps.some(map => map.view.signed);
   const layered = maps.filter(map => Number.isFinite(map.view.layer));
   const layers = [...new Set(layered.flatMap(({ method }) => method.views
     .filter(view => view.type === "spatial" && Number.isFinite(view.layer)).map(view => view.layer)))]
@@ -482,6 +516,11 @@ function updateToolbar(maps) {
       ui.layerNote.hidden = false;
     }
   }
+  const propagated = maps.filter(map => map.view.scope === "propagated");
+  if (propagated.length) {
+    ui.layerNote.textContent = propagated.map(map => `${map.method.label}: ${scopeLabel(map.view)}`).join(" · ");
+    ui.layerNote.hidden = false;
+  }
   updateMapDisplay(canOverlay);
 }
 
@@ -494,16 +533,16 @@ function updateMapDisplay(canOverlay = mapInfo().some(map => map.image)) {
   ui.focusField.hidden = mode !== "focus";
   ui.scaleNote.replaceChildren();
   if (mode === "focus") {
-    const gold = node("span", "map-key key-positive", "Positive");
-    const blue = node("span", "map-key key-negative", "Negative");
+    const positive = node("span", "map-key key-positive", "Positive");
+    const negative = node("span", "map-key key-negative", "Negative");
     const peak = node("span", "map-key key-peak", "Peak patch");
-    ui.scaleNote.append(gold, blue, peak);
+    ui.scaleNote.append(positive, negative, peak);
     if (state.options.boxes && mapInfo().some(({ view }) => targetPatchesFor(view))) {
       ui.scaleNote.append(node("span", "map-key key-target", "Target patches"));
     }
-    ui.scaleNote.append(node("span", "map-key-note", "Strongest patches covering the selected share. Ties are included."));
+    ui.scaleNote.append(node("span", "map-key-note", "Strongest patches covering the selected share of absolute signal. Ties are included."));
   } else if (mode !== "image") {
-    ui.scaleNote.append(node("span", "", "Each map uses its own color scale."));
+    ui.scaleNote.append(node("span", "", "Blue: positive · Orange: negative (signed maps) · Each map has its own scale."));
   }
   for (const map of state.maps.values()) map.refresh();
 }
@@ -512,13 +551,13 @@ function selectCase(c, family = c.family) {
   const keepAttentionSelection = c?.family === "attention" && state.case?.family === "attention"
     && !c.imported && !state.case.imported;
   const previous = state.active;
-  if (state.family !== family) state.options.mode = family === "attention" ? "focus" : "overlay";
+  if (state.family !== family) { state.options.mode = "overlay"; state.options.sign = "all"; ui.sign.value = "all"; }
   state.family = family;
   state.case = c;
   state.views.clear();
   state.patches.clear();
   state.evidenceMetric = null;
-  if (!keepAttentionSelection) state.layer = null;
+  if (!keepAttentionSelection) state.layer = c?.defaultLayer ?? null;
   renderFamilySelection();
   if (!c) {
     for (const id of state.maps.keys()) releaseMap(id);
@@ -569,6 +608,15 @@ ui.layer.addEventListener("change", () => {
   state.layer = Number(ui.layer.value);
   for (const { method } of mapInfo()) showLayer(method, state.layer);
   renderPanels();
+});
+ui.panels.addEventListener("probe-layer-change", event => {
+  state.layer = event.detail.layer;
+  for (const { method } of mapInfo()) showLayer(method, state.layer);
+  renderPanels();
+});
+ui.sign.addEventListener("change", () => {
+  state.options.sign = ui.sign.value;
+  updateMapDisplay();
 });
 ui.opacity.addEventListener("input", () => {
   state.options.opacity = Number(ui.opacity.value) / 100;

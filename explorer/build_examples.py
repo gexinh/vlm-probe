@@ -2,9 +2,11 @@
 
 import ast
 import json
-from math import exp
 from pathlib import Path
-from statistics import mean, median
+from statistics import mean
+
+
+from build_readout_examples import causal_example, lens_examples
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -56,14 +58,6 @@ def source(path, description):
 
 def method(key, label, description, *views):
     return {"id": key, "label": label, "description": description, "views": list(views)}
-
-
-def matrix(title, layers, columns, values, *, unit, signed=False, **details):
-    return {
-        "type": "matrix", "title": title, "unit": unit, "signed": signed,
-        "rows": [f"L{layer}" for layer in layers], "columns": columns,
-        "values": values, **details,
-    }
 
 
 def series(title, x, traces, *, unit, signed=False, **details):
@@ -157,7 +151,12 @@ def attention_example(question_id):
                     peak_in_region = True
                 elif peak_patches.isdisjoint(target_patches):
                     peak_in_region = False
+            positive = sum(max(value, 0) for row in values for value in row)
+            negative = sum(max(-value, 0) for row in values for value in row)
+            positive_region = sum(max(value, 0) for i, value in enumerate(v for row in values for v in row) if i in target_patches)
+            negative_region = sum(max(-value, 0) for i, value in enumerate(v for row in values for v in row) if i in target_patches)
             views.append({
+                "scope": "single" if len(maps) > 1 else "propagated", "startLayer": layers[0],
                 "type": "spatial", "title": title, "layer": layer, "values": values,
                 "unit": unit, "signed": record["signed"], "image": processed,
                 "localization": {
@@ -165,6 +164,8 @@ def attention_example(question_id):
                     "areaFraction": diagnostic["shirt_patch_area_fraction"],
                     "negativeMassFraction": diagnostic["negative_mass_fraction"],
                     "zeroMap": diagnostic["zero_map"], "peakInRegion": peak_in_region,
+                    "positiveRegionFraction": positive_region / positive if positive else None,
+                    "negativeRegionFraction": negative_region / negative if negative else None,
                 },
             })
             if name in {"TAM", "Beyond Intuition-H", "Beyond Intuition-C"}:
@@ -193,211 +194,7 @@ def attention_example(question_id):
             "areaFraction": len(target_patches) / len(token_positions["image"]),
         },
         "source": source(path, "Archived LLaVA report measurement on a bundled GQA image."),
-        "defaultMethods": ["raw-attention", "grad-cam", "relevance"],
-        "methods": methods,
-    }
-
-
-def lens_example():
-    path = f"{SNAPSHOTS}/vlm_lens/07302654.json"
-    result = read(path)
-    sample = result["sample"]
-    lens_readouts = [result[key] for key in ("logit", "tuned")]
-    rank_bounds = [1, max(rank for readout in lens_readouts for row in readout["target_ranks"] for rank in row)]
-    answer_bounds = [min(min(readout["full_answer_log_probability"]) for readout in lens_readouts), 0]
-    shared_layers = sorted(set(lens_readouts[0]["layers"]) & set(lens_readouts[1]["layers"]))
-    shared_layer_labels = ", ".join(f"L{layer}" for layer in shared_layers)
-    shared_ranks = []
-    shared_probabilities = []
-    methods = []
-    for key, label, description in [
-        ("logit", "Logit Lens", "Reads intermediate residuals through LLaVA's native vocabulary head."),
-        ("tuned", "Tuned Lens", "Uses affine layer translators fitted on separate COCO images."),
-    ]:
-        readout = result[key]
-        columns = [f"{piece} · {position}" for piece, position in zip(readout["source_pieces"], readout["positions"])]
-        answer_pieces = [readout["target_pieces"][index] for index in readout["answer_columns"]]
-        shared_indices = [readout["layers"].index(layer) for layer in shared_layers]
-        shared_probabilities.append(metric_entry(
-            label, exp(readout["full_answer_log_probability"][shared_indices[-1]]), key,
-        ))
-        shared_ranks.append(metric_entry(
-            label, median(readout["target_ranks"][row][col] for row in shared_indices for col in readout["answer_columns"]), key,
-        ))
-        methods.append(method(key, label, description,
-            matrix(
-                "Next-token rank across layers", readout["layers"], columns, readout["target_ranks"],
-                unit="rank", lowerIsBetter=True, bounds=rank_bounds,
-                rowLabel="Decoder layer", columnLabel="Source token · position",
-                description=("Each position ranks its own teacher-forced next piece. "
-                             f"The final columns score the answer pieces {' + '.join(answer_pieces)}."),
-            ),
-            series(
-                "Complete-answer log probability", readout["layers"],
-                [(result["target_text"], readout["full_answer_log_probability"])],
-                unit="log probability", bounds=answer_bounds, xLabel="Decoder layer",
-                description="Sum of both answer-piece log probabilities under their own teacher-forced prefixes.",
-            ),
-        ))
-
-    embed = result["embed"]
-    methods.append(method(
-        "embed", "EmbedLens", "Finds the closest vocabulary embeddings to projected image patches.",
-        {
-            "type": "spatial", "title": "Best lexical cosine per patch",
-            "values": embed["best_cosine"], "unit": "cosine similarity", "signed": False,
-            "image": gqa_image(sample, padding=result["input"]["image_pad_offset_xy"]),
-        },
-        table("Nearest fragments inside the shirt", ["Patch", "Position", "Nearest fragment", "Cosine"],
-              [[row["patch_index"], row["expanded_position"], row["pieces"][0], row["cosines"][0]]
-               for row in embed["top_shirt_fragments"]]),
-    ))
-    patchscope = result["patchscope"]
-    target = patchscope["words"][result["target_text"]]
-    layers = patchscope["source_layers"]
-    methods.append(method(
-        "patchscope", "Patchscope", "Transfers a source residual into a separate color-completion prompt.",
-        series(
-            "Target-prompt answer log probability", layers,
-            [
-                ("Patched", target["patched_log_probabilities"]),
-                ("Zero-vector control", target["zero_vector_log_probabilities"]),
-                ("Target-prompt baseline", [target["baseline_log_probability"]] * len(layers)),
-            ],
-            unit="log probability", xLabel="Source decoder layer",
-            description="Complete answer scored in the target prompt with the source answer-position residual inserted.",
-        ),
-        table(
-            "Target prompt", ["Role", "Value"],
-            [["Prompt", patchscope["target_prompt"]], ["Source position", patchscope["source_position"]],
-             ["Target decoder layer", patchscope["target_layer"]]],
-        ),
-    ))
-    return {
-        "id": "gqa-yellow-lens", "family": "lens", "title": "GQA · decoding Yellow",
-        "model": result["model_id"], "dataset": "GQA validation", "prompt": sample["question"],
-        "target": result["target_text"], "metric": "Rank, answer log probability or lexical cosine",
-        "description": "Read vocabulary evidence from text states and projected visual embeddings.",
-        "image": gqa_image(sample),
-        "comparison": {
-            "title": f'Which lens recovers “{result["target_text"]}”?',
-            "description": "Logit and Tuned Lens read the same answer pieces at the same decoder positions.",
-            "metrics": [
-                comparison_metric(
-                    "answer-probability", "Complete-answer probability", "percent", "higher",
-                    shared_probabilities, scope=f"L{shared_layers[-1]} · deepest shared layer",
-                ),
-                comparison_metric(
-                    "answer-piece-rank", "Median answer-piece rank", "number", "lower", shared_ranks,
-                    scope=f"Both answer pieces across {shared_layer_labels}",
-                ),
-            ],
-        },
-        "source": source(path, "Archived LLaVA lens readouts on an unseen GQA example."),
-        "defaultMethods": ["logit", "tuned"],
-        "methods": methods,
-    }
-
-
-def causal_example():
-    path = f"{SNAPSHOTS}/activation_patching/llava.json"
-    result = read(path)
-    case = result["case"]
-    actual_layers = result["actual_layers"]
-    estimated_layers = result["layers"]
-    measured = result["actual"]
-    estimated = result["approximate"]
-    estimated_indices = [estimated_layers.index(layer) for layer in actual_layers]
-    aligned_estimates = {
-        scope: [estimated[scope][index] for index in estimated_indices]
-        for scope in ("visual", "prediction")
-    }
-    errors = {
-        scope: [abs(exact - estimate) for exact, estimate in zip(measured[scope], aligned_estimates[scope])]
-        for scope in ("visual", "prediction")
-    }
-    largest_image_error = max(range(len(actual_layers)), key=errors["visual"].__getitem__)
-    measured_at_max = measured["visual"][largest_image_error]
-    estimated_at_max = aligned_estimates["visual"][largest_image_error]
-    max_score_change = max(
-        abs(effects[scope][layers.index(layer)])
-        for layers, effects in ((actual_layers, measured), (estimated_layers, estimated))
-        for scope in ("visual", "prediction")
-        for layer in actual_layers
-    )
-    max_token_change = max(abs(value) for effects in (measured, estimated) for row in effects["text"] for value in row)
-    positions = [
-        f"{piece} · {position}"
-        for piece, position in zip(result["text_pieces"], result["text_positions"])
-    ]
-    controls = table(
-        "Reference scores",
-        ["Run", "Answer log probability"],
-        [["Original image", result["baseline_log_probability"]],
-         ["Gray donor", result["blank_donor_log_probability"]]],
-    )
-    methods = []
-    for key, label, description, layers, effects in [
-        ("patch", "Activation patching", "Replaces receiver residuals with gray-donor residuals and reruns the model.", actual_layers, measured),
-        ("attribute", "Attribution patching", "Estimates the residual replacement effect from activation differences and local gradients.", estimated_layers, estimated),
-    ]:
-        # Keep both default charts aligned at the seven layers where exact replacements were run.
-        indices = [layers.index(layer) for layer in actual_layers]
-        methods.append(method(key, label, description,
-            series(
-                "Answer-score change", actual_layers,
-                [
-                    ("Image patches", [effects["visual"][index] for index in indices]),
-                    ("Answer positions", [effects["prediction"][index] for index in indices]),
-                ],
-                unit="Δ log probability", signed=True, xLabel="Decoder layer",
-                bounds=[-max_score_change, max_score_change],
-                description="Change from the real-image baseline, evaluated at the layers with exact patch measurements.",
-            ),
-            matrix(
-                "Change by text token", layers, positions, effects["text"],
-                unit="Δ log probability", signed=True, bounds=[-max_token_change, max_token_change],
-                rowLabel="Decoder layer", columnLabel="Token · position",
-            ),
-            controls,
-        ))
-    return {
-        "id": "gqa-yellow-causal", "family": "causal", "title": "GQA · image replacement",
-        "model": result["model"]["id"], "dataset": "GQA validation", "prompt": case["question"],
-        "target": result["target"]["text"], "metric": "Change in complete-answer log probability",
-        "description": "Compare exact and gradient-estimated interventions with a matched gray-image donor.",
-        "image": gqa_image(case),
-        "comparison": {
-            "title": "How close is the gradient estimate?",
-            "description": "Activation patching reruns the model. Its measured effects serve as the reference for the gradient estimate.",
-            "metrics": [
-                comparison_metric(
-                    "max-gap", "Image-patch effect at the largest gap", "decimal", "descriptive",
-                    [
-                        metric_entry("Measured", measured_at_max, "patch"),
-                        metric_entry("Gradient estimate", estimated_at_max, "attribute"),
-                    ],
-                    scope=f"L{actual_layers[largest_image_error]} · change in answer log probability",
-                ),
-                comparison_metric(
-                    "patch-error", "Mean absolute estimation error", "decimal", "descriptive",
-                    [
-                        metric_entry("Image patches", mean(errors["visual"])),
-                        metric_entry("Answer positions", mean(errors["prediction"])),
-                    ],
-                    scope=f"Answer log probability · {len(actual_layers)} shared layers",
-                ),
-            ],
-            "chart": series(
-                "Image-patch replacement by layer", actual_layers,
-                [
-                    ("Measured", measured["visual"]),
-                    ("Gradient estimate", aligned_estimates["visual"]),
-                ],
-                unit="Δ log probability", signed=True, xLabel="Decoder layer",
-            ),
-        },
-        "source": source(path, "Archived matched activation and attribution patching on the bundled GQA input."),
+        "defaultMethods": ["raw-attention", "grad-cam", "attattr"],
         "methods": methods,
     }
 
@@ -433,7 +230,7 @@ def sae_example():
     deletion_distance = mean(1 - row["selected_deletion_output_cosine"] for row in interventions)
     reconstruction_distance = mean(1 - row["reconstructed_output_cosine"] for row in interventions)
     return {
-        "id": "dino-sae", "family": "sae", "title": "DINO · pretrained visual features",
+        "id": "dino-sae", "family": "sae", "title": "Tutorial · DINO feature evaluation",
         "model": "facebook/dino-vitb16", "dataset": "COCO 2017 validation",
         "prompt": "Inspect the selected person-, car- and dog-associated patch features.",
         "target": "Layer 11 · Prisma ReLU dictionary", "metric": "Patch localization and cosine fidelity",
@@ -532,7 +329,7 @@ def sae_recipes_example():
     path = "docs/assets/tutorials/sae-examples-provenance.json"
     records = read(path)["methods"]
     return {
-        "id": "sae-recipes", "family": "sae", "title": "SAE · dictionary recipes",
+        "id": "sae-recipes", "family": "sae", "title": "Tutorial · SAE recipes on a small random ViT",
         "model": "Small randomly initialized ViT", "dataset": "Repository CPU tutorials",
         "prompt": "Compare sparsity and reconstruction in the repository's tutorial runs.",
         "metric": "Validation FVU, validation MSE and test L0",
@@ -575,7 +372,9 @@ def main():
         "schema": 1,
         "cases": [
             attention_example("07302654"), attention_example("19225230"),
-            sae_example(), sae_recipes_example(), lens_example(), causal_example(),
+            *lens_examples(), causal_example(),
+            *read("explorer/data/sae-examples.json")["cases"],
+            sae_example(), sae_recipes_example(),
         ],
     }
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)

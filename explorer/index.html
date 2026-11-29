@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="evidence.css">
   <link rel="stylesheet" href="attention-summary.css">
+  <link rel="stylesheet" href="content.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to explorer</a>
@@ -63,8 +64,6 @@
           </div>
         </div>
         <div id="methods" class="methods" role="group" aria-label="Methods to display"></div>
-        <section id="localization" aria-label="Localization comparison" hidden></section>
-        <section id="evidence" aria-label="Comparison measurements" hidden></section>
         <h3 id="maps-heading" class="maps-heading" hidden>Compare maps</h3>
         <div id="map-toolbar" class="map-toolbar" hidden>
           <div class="toolbar-main">
@@ -72,14 +71,14 @@
               <select id="layer-select"></select>
             </label>
             <div id="map-modes" class="segmented" role="group" aria-label="Map display">
-              <button type="button" data-mode="focus" aria-pressed="true">Signal focus</button>
-              <button type="button" data-mode="overlay" aria-pressed="false">Overlay</button>
+              <button type="button" data-mode="focus" aria-pressed="false">Strong regions</button>
+              <button type="button" data-mode="overlay" aria-pressed="true">Overlay</button>
               <button type="button" data-mode="heatmap" aria-pressed="false">Heatmap</button>
               <button type="button" data-mode="image" aria-pressed="false">Image</button>
             </div>
           </div>
           <div class="toolbar-options">
-            <label id="focus-field" class="focus-field" for="focus-fraction">Signal shown
+            <label id="focus-field" class="focus-field" for="focus-fraction">Signal retained
               <select id="focus-fraction">
                 <option value="0.5">At least 50%</option>
                 <option value="0.75">At least 75%</option>
@@ -87,8 +86,11 @@
               </select>
             </label>
             <label id="opacity-field" class="opacity-field" for="opacity">Opacity
-              <input type="range" id="opacity" min="0" max="100" value="72">
-              <output for="opacity" id="opacity-value">72%</output>
+              <input type="range" id="opacity" min="0" max="100" value="55">
+              <output for="opacity" id="opacity-value">55%</output>
+            </label>
+            <label id="sign-field" class="layer-field" hidden>Signal
+              <select id="signal-sign"><option value="all">Positive + negative</option><option value="positive">Positive</option><option value="negative">Negative</option></select>
             </label>
             <label class="toggle"><input id="show-grid" type="checkbox"> Grid</label>
             <label class="toggle" id="boxes-field"><input id="show-boxes" type="checkbox" checked> Boxes on maps</label>
@@ -97,6 +99,8 @@
         <p id="layer-note" class="layer-note" hidden></p>
         <div id="map-scale-note" class="map-scale-note" hidden></div>
         <div id="panels" class="panels"></div>
+        <section id="localization" aria-label="Target region statistics" hidden></section>
+        <section id="evidence" aria-label="Comparison measurements" hidden></section>
         <div id="case-source" class="case-source"></div>
       </section>
       <noscript><p class="notice">Enable JavaScript to view and compare probe results.</p></noscript>

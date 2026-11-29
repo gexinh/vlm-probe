@@ -77,7 +77,7 @@ def copy_explorer(repository: str, output: Path) -> None:
     (destination / "index.html").write_text(html, encoding="utf-8")
     for name in (
         "styles.css", "app.js", "bundle.js", "charts.js", "spatial.js",
-        "evidence.css", "evidence.js", "attention-summary.css", "attention-summary.js",
+        "evidence.css", "evidence.js", "attention-summary.css", "attention-summary.js", "content.css",
     ):
         shutil.copy2(EXPLORER / name, destination / name)
     samples = EXPLORER / "data/examples.json"
@@ -95,6 +95,7 @@ def copy_explorer(repository: str, output: Path) -> None:
 
     for case in json.loads(samples.read_text(encoding="utf-8"))["cases"]:
         add_image(case.get("image"))
+        add_image(case.get("referenceImage"))
         for method in case["methods"]:
             for view in method["views"]:
                 add_image(view.get("image"))

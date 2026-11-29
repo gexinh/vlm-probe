@@ -66,6 +66,10 @@ function localizationSpec(result, context) {
   ensure(result && nonempty(result.region) && fraction(result.massFraction) && fraction(result.areaFraction)
     && typeof result.zeroMap === "boolean",
   context, "a localization region, measured shares and a signal flag");
+  for (const field of ["positiveRegionFraction", "negativeRegionFraction", "negativeMassFraction"]) {
+    if (result[field] !== undefined) ensure(result[field] === null || fraction(result[field]),
+      context, `a measured fraction or null for ${field}`);
+  }
 }
 
 function validateView(view, context, imported) {
@@ -79,6 +83,22 @@ function validateView(view, context, imported) {
       ensure(seq(view.values, row => seq(row, scalar)) && view.values.every(row => row.length === view.values[0].length),
         context, "a rectangular grid of numbers or nulls");
       if (view.localization !== undefined) localizationSpec(view.localization, context);
+      if (view.scope !== undefined) ensure(["single", "propagated"].includes(view.scope), context, "a valid layer scope");
+      if (view.layer !== undefined) ensure(Number.isSafeInteger(view.layer) && view.layer >= 0,
+        context, "a nonnegative integer layer");
+      if (view.startLayer !== undefined) ensure(Number.isSafeInteger(view.startLayer) && view.startLayer >= 0
+        && Number.isSafeInteger(view.layer) && view.startLayer <= view.layer, context, "an ordered layer range");
+      if (view.patchTokens !== undefined) {
+        ensure(view.patchTokens && typeof view.patchTokens === "object" && !Array.isArray(view.patchTokens), context, "patch token records");
+        for (const [key, record] of Object.entries(view.patchTokens)) {
+          ensure(/^(0|[1-9]\d*)$/.test(key) && Number(key) < view.values.length * view.values[0].length
+            && seq(record.pieces, piece => piece === null || typeof piece === "string")
+            && sameLength(record.cosines, record.pieces.length, score => Number.isFinite(score)
+              && score >= -1.00001 && score <= 1.00001), context, "aligned words and cosine scores at valid patches");
+          if (record.ids !== undefined) ensure(sameLength(record.ids, record.pieces.length,
+            id => Number.isSafeInteger(id) && id >= 0), context, "aligned vocabulary token IDs");
+        }
+      }
       break;
     case "matrix":
       ensure(seq(view.rows, label) && seq(view.columns, label)
@@ -92,6 +112,51 @@ function validateView(view, context, imported) {
     case "bars":
       ensure(seq(view.entries, entry => entry && nonempty(entry.label) && scalar(entry.value)),
         context, "labeled entries with numeric or missing values");
+      break;
+    case "tokens":
+      ensure(seq(view.rows, label) && seq(view.columns, label)
+        && sameLength(view.values, view.rows.length,
+          row => sameLength(row, view.columns.length, value => typeof value === "string")),
+      context, "token strings matching layer and position labels");
+      for (const field of ["targetRanks", "targetLogProbabilities"]) {
+        if (view[field] !== undefined) ensure(sameLength(view[field], view.rows.length,
+          row => sameLength(row, view.columns.length, value => value === null
+            || (Number.isFinite(value) && (field === "targetRanks" ? Number.isSafeInteger(value) && value >= 1 : value <= 0)))),
+        context, `valid ${field} matching the token grid`);
+      }
+      if (view.alternatives !== undefined) {
+        ensure(sameLength(view.alternatives, view.rows.length,
+          row => sameLength(row, view.columns.length, words => seq(words, word => typeof word === "string"))),
+        context, "top vocabulary candidates matching the token grid");
+      }
+      if (view.alternativeScores !== undefined) {
+        ensure(view.alternatives && ["probability", "cosine"].includes(view.scoreUnit)
+          && sameLength(view.alternativeScores, view.rows.length, (row) => Array.isArray(row)),
+        context, "a score unit and scores for vocabulary candidates");
+        view.alternativeScores.forEach(row => ensure(sameLength(row, view.columns.length,
+          (scores) => Array.isArray(scores)), context, "scores matching positions"));
+        view.alternativeScores.forEach((row, i) => row.forEach((scores, j) =>
+          ensure(sameLength(scores, view.alternatives[i][j].length, score => Number.isFinite(score)
+            && (view.scoreUnit === "probability" ? score >= 0 && score <= 1 : score >= -1.00001 && score <= 1.00001)),
+          context, "valid scores matching the top vocabulary candidates")));
+      }
+      if (view.targetTokens !== undefined) ensure(sameLength(view.targetTokens, view.columns.length,
+        value => typeof value === "string"), context, "one target token per position");
+      if (view.defaultColumn !== undefined) ensure(Number.isInteger(view.defaultColumn)
+        && view.defaultColumn >= 0 && view.defaultColumn < view.columns.length, context, "a valid default position");
+      break;
+    case "transition":
+      ensure(Number.isFinite(view.baseline) && seq(view.x, label)
+        && seq(view.series, item => item && nonempty(item.label)
+          && sameLength(item.values, view.x.length, scalar)
+          && (item.role === undefined || ["measured", "estimate", "control"].includes(item.role))),
+      context, "a finite baseline and aligned intervention scores");
+      if (view.display !== undefined) ensure(view.display === "probability", context, "a supported score display");
+      if (view.display === "probability") ensure(view.unit === "log probability"
+        && view.baseline <= 0 && view.series.every(item => item.values.every(value => value === null || value <= 0)),
+      context, "log probabilities, not contrast scores, for probability display");
+      if (view.defaultIndex !== undefined) ensure(Number.isInteger(view.defaultIndex)
+        && view.defaultIndex >= 0 && view.defaultIndex < view.x.length, context, "a valid default intervention");
       break;
     case "table":
       ensure(seq(view.columns, label) && seq(view.rows, row => sameLength(row, view.columns.length, tableCell)),
@@ -134,6 +199,9 @@ export function validateBundle(bundle, { imported = false } = {}) {
     ids.add(c.id);
     ensure(Object.hasOwn(families, c.family) && nonempty(c.title), context, "a supported family and a title");
     if (c.image !== undefined) imageSpec(c.image, context, imported);
+    if (c.referenceImage !== undefined) imageSpec(c.referenceImage, context, imported);
+    if (c.reference !== undefined) ensure(c.reference?.kind === "solid"
+      && /^#[a-f0-9]{6}$/i.test(c.reference.color) && nonempty(c.reference.label), context, "a solid reference image");
     if (c.localization !== undefined) annotationSpec(c.localization, context);
     ensure(seq(c.methods, method => method && nonempty(method.id) && nonempty(method.label) && seq(method.views, Boolean)),
       context, "labeled methods with at least one view");
@@ -156,6 +224,6 @@ export function sourceHref(source, repository, archived) {
   if (typeof source?.path !== "string" || !validPath.test(source.path) || source.path.split("/").includes("..")) return null;
   const ref = typeof source.commit === "string" && /^[a-f0-9]{7,40}$/i.test(source.commit)
     ? source.commit
-    : archived ? "059b7df29c51f76a2e3ea3b8f9bd668219adf92d" : "main";
+    : source.ref === "main" ? "main" : archived ? "059b7df29c51f76a2e3ea3b8f9bd668219adf92d" : "main";
   return `${repository}/blob/${ref}/${source.path}`;
 }

@@ -1,7 +1,7 @@
-const SEQUENTIAL = ["#122241", "#324bb0", "#148dc8", "#4ecd9c", "#ffe370"];
-const SIGNED = ["#29a9f3", "#2f68c2", "#18243b", "#b94848", "#ffc568"];
-const FOCUS_POSITIVE = "#ffd66b";
-const FOCUS_NEGATIVE = "#62ccff";
+const SEQUENTIAL = ["#f3fbfc", "#c5edf2", "#75cbdc", "#3294bb", "#155b93"];
+const SIGNED = ["#c66928", "#f2c19c", "#f7f9fc", "#86d5e1", "#1668a7"];
+const FOCUS_POSITIVE = "#217eb2";
+const FOCUS_NEGATIVE = "#dc873f";
 const compact = new Intl.NumberFormat("en", { maximumSignificantDigits: 4 });
 
 function node(tag, className, text) {
@@ -32,7 +32,7 @@ function limits(view) {
   const hasData = Number.isFinite(min);
   const signed = view.signed || min < 0;
   if (!hasData) return { min: 0, max: 0, signed, hasData };
-  if (!signed) return { min, max, signed, hasData };
+  if (!signed) return { min: 0, max, signed, hasData };
   const bound = Math.max(-min, max);
   return { min: -bound, max: bound, signed, hasData };
 }
@@ -111,10 +111,10 @@ function drawRegions(ctx, w, h, image) {
     const width = box.width * w / image.width;
     const height = box.height * h / image.height;
     const ratio = window.devicePixelRatio || 1;
-    ctx.strokeStyle = "#06291f";
+    ctx.strokeStyle = "#563212";
     ctx.lineWidth = 4.6 * ratio;
     ctx.strokeRect(x, y, width, height);
-    ctx.strokeStyle = "#78ffd4";
+    ctx.strokeStyle = "#ffad53";
     ctx.lineWidth = 2.2 * ratio;
     ctx.strokeRect(x, y, width, height);
   }
@@ -141,7 +141,7 @@ function drawTargetBoundary(ctx, w, h, rows, columns, patches) {
     if (row === rows - 1 || !patches.has(index + columns)) edge(x, y + dy, x + dx, y + dy);
   }
   ctx.setLineDash([3 * ratio, 2 * ratio]);
-  ctx.strokeStyle = "#75ffd3";
+  ctx.strokeStyle = "#ffad53";
   ctx.lineWidth = 1.25 * ratio;
   ctx.stroke();
   ctx.restore();
@@ -176,7 +176,7 @@ function drawPeak(ctx, w, h, rows, columns, focus, values) {
   ctx.stroke();
 }
 
-function drawMap(ctx, w, h, { colors, values, image, options, reference, targetPatches, mode, focus, patch }) {
+function drawMap(ctx, w, h, { colors, values, image, options, reference, targetPatches, mode, focus, patch, signed }) {
   const rows = colors.length;
   const columns = colors[0].length;
   ctx.clearRect(0, 0, w, h);
@@ -194,6 +194,9 @@ function drawMap(ctx, w, h, { colors, values, image, options, reference, targetP
       const top = Math.round(y * h / rows);
       const width = Math.round((x + 1) * w / columns) - left;
       const height = Math.round((y + 1) * h / rows) - top;
+      const value = values[y][x];
+      if (signed && ((options.sign === "positive" && value < 0)
+          || (options.sign === "negative" && value > 0))) return;
       if (mode === "focus") {
         if (!focus.indices.has(y * columns + x)) return;
         const value = values[y][x];
@@ -274,12 +277,13 @@ export function renderSpatial(view, image, {
   const height = image?.height || rows;
   let patch = currentPatch(key);
   let focusFraction;
+  let focusSign;
   let focus;
-  const paint = { colors, values: view.values, image, options, reference, targetPatches };
+  const paint = { colors, values: view.values, image, options, reference, targetPatches, signed: scale.signed };
 
   media.style.aspectRatio = `${width} / ${height}`;
   media.style.maxWidth = `${570 * width / height}px`;
-  media.style.backgroundColor = image?.background || "#132139";
+  media.style.backgroundColor = image?.background || "#eff5f9";
   media.tabIndex = 0;
   const title = reference ? (image.boxes?.length ? "Reference image with dataset annotation" : "Reference image") : view.title;
   media.setAttribute("aria-label", `${title}. Use arrow keys to inspect patches, Enter to pin, Escape to clear.`);
@@ -301,15 +305,27 @@ export function renderSpatial(view, image, {
   host.append(media);
   if (!reference) host.append(legend);
   host.append(readout);
+  const words = view.patchTokens && Object.keys(view.patchTokens).length ? node("div", "patch-words") : null;
+  if (words) {
+    host.append(words);
+    if (!patch) {
+      const index = Number(Object.keys(view.patchTokens)[0]);
+      patch = { row: Math.floor(index / cols), col: index % cols };
+    }
+  }
+  let wordIndex;
 
   const ctx = canvas.getContext("2d");
   function refresh() {
     const mode = reference ? "image" : image ? options.mode : "heatmap";
     media.dataset.mode = mode;
     legend.hidden = mode === "focus" || mode === "image";
-    if (mode === "focus" && focusFraction !== options.focusFraction) {
+    if (mode === "focus" && (focusFraction !== options.focusFraction || focusSign !== options.sign)) {
       focusFraction = options.focusFraction;
-      focus = signalFocus(view.values, focusFraction);
+      focusSign = options.sign;
+      const values = view.values.map(row => row.map(value => scale.signed
+        && ((focusSign === "positive" && value < 0) || (focusSign === "negative" && value > 0)) ? 0 : value));
+      focus = signalFocus(values, focusFraction);
     }
     const ratio = Math.min(window.devicePixelRatio || 1, 3);
     const w = Math.round(media.clientWidth * ratio);
@@ -318,6 +334,19 @@ export function renderSpatial(view, image, {
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
       drawMap(ctx, w, h, { ...paint, mode, focus, patch });
+    }
+    const index = patch ? patch.row * cols + patch.col : null;
+    if (words && wordIndex !== index) {
+      wordIndex = index;
+      const entry = view.patchTokens[index];
+      words.replaceChildren(node("p", "patch-words-title", "Nearest vocabulary fragments"));
+      if (entry) {
+        entry.pieces.forEach((piece, i) => {
+          const item = node("div", "patch-word");
+          item.append(node("strong", "", piece ?? `Token ${entry.ids?.[i] ?? "(no text)"}`), node("span", "", `${format(entry.cosines[i])} cosine`));
+          words.append(item);
+        });
+      } else words.append(node("p", "", "Top words are recorded for the selected object patches. Hover or tap one of them."));
     }
     chip.hidden = !patch;
     if (patch) {
@@ -329,14 +358,14 @@ export function renderSpatial(view, image, {
       const value = reference ? "" : ` · ${raw ?? "Unmeasured"}`;
       readout.textContent = `${patch.locked ? "Pinned · " : ""}${position}${value}${region}`;
     } else if (reference) {
-      readout.textContent = image.boxes?.length ? "Mint outline · dataset annotation" : `${rows} × ${cols} model patches`;
+      readout.textContent = image.boxes?.length ? "Orange outline · dataset annotation" : `${rows} × ${cols} model patches`;
     } else if (mode === "focus") {
       const count = focus.indices.size;
       readout.textContent = count
         ? `${count} highlighted ${count === 1 ? "patch" : "patches"} · ${(100 * focus.covered).toFixed(1)}% of signal`
-        : scale.hasData ? "No signal in this map" : "No measured patches";
+        : scale.hasData ? scale.signed && options.sign !== "all" ? `No ${options.sign} signal` : "No signal in this map" : "No measured patches";
     } else {
-      readout.textContent = `${rows} × ${cols} patches · ${scale.hasData ? "Inspect a patch to see its value" : "No measured patches"}`;
+      readout.textContent = `${rows} × ${cols} patches · ${!scale.hasData ? "No measured patches" : scale.max === 0 && scale.min === 0 ? "Measured zero map" : "Hover or tap a patch"}`;
     }
   }
 

@@ -409,11 +409,237 @@ function renderSeries(view, host) {
   observer.observe(canvas);
 }
 
+function measuredDetails(columns, rows, title, label = "Measured values") {
+  const details = element("details", "chart-data");
+  details.append(element("summary", "", label));
+  details.addEventListener("toggle", () => {
+    if (details.open && details.childElementCount === 1) {
+      details.append(dataTable(columns, rows, title, true));
+    }
+  });
+  return details;
+}
+
+function chartPicker(label, options, initial) {
+  const field = element("label", "content-picker");
+  const select = element("select");
+  options.forEach((text, index) => select.add(new Option(text, index)));
+  select.value = String(initial);
+  field.append(element("span", "", label), select);
+  return { field, select };
+}
+
+function percent(value) {
+  return `${format(value * 100)}%`;
+}
+
+function signed(value) {
+  return `${value > 0 ? "+" : ""}${format(value)}`;
+}
+
+function tokenPiece(value) {
+  const code = element("code", "token-piece", value);
+  code.title = JSON.stringify(value);
+  if (!value.trim()) code.setAttribute("aria-label", value ? "Whitespace token" : "Empty token string");
+  return code;
+}
+
+function renderTokens(view, host) {
+  host.classList.add("chart-tokens");
+  const initial = Number.isInteger(view.defaultColumn) ? view.defaultColumn : 0;
+  const { field, select } = chartPicker("Readout position", view.columns, initial);
+  field.hidden = view.columns.length < 2;
+  const context = element("div", "token-context");
+  const timeline = element("ol", "token-timeline");
+  const cosine = view.scoreUnit === "cosine";
+  timeline.setAttribute("aria-label", cosine ? "Nearest vocabulary pieces at each measured site" : "Vocabulary readouts at each measured layer");
+  if (view.alternatives) timeline.classList.add("has-alternatives");
+
+  function render(column) {
+    context.replaceChildren();
+    if (view.targetTokens) {
+      context.append(element("span", "", "Target token"), tokenPiece(view.targetTokens[column]));
+    }
+    context.hidden = !context.childElementCount;
+    timeline.replaceChildren(...view.rows.map((layer, row) => {
+      const value = view.values[row][column];
+      const rank = view.targetRanks?.[row][column];
+      const logProbability = view.targetLogProbabilities?.[row][column];
+      const card = element("li", "token-card");
+      if (rank === 1) card.dataset.targetMatch = "true";
+      const label = element("span", "token-layer", layer);
+      card.append(label);
+      if (view.alternatives) {
+        const candidates = element("ol", "token-candidates");
+        view.alternatives[row][column].forEach((candidate, index) => {
+          const item = element("li");
+          const piece = tokenPiece(candidate);
+          const score = view.alternativeScores?.[row][column][index];
+          const word = element("span", "token-candidate-word");
+          word.append(piece);
+          if (!candidate.trim()) word.append(element("span", "token-empty", candidate ? "Whitespace token" : "Empty token"));
+          item.append(word);
+          if (Number.isFinite(score)) {
+            const text = view.scoreUnit === "probability" ? percent(score) : format(score);
+            const measurement = element("span", "token-candidate-score", text);
+            measurement.title = `${view.scoreUnit || "Score"}: ${score}`;
+            item.append(measurement);
+          }
+          candidates.append(item);
+        });
+        card.append(candidates);
+      } else {
+        card.append(tokenPiece(value));
+      }
+      if (!view.alternatives && !value.trim()) {
+        card.append(element("span", "token-empty", value ? "Whitespace token" : "Empty token"));
+      }
+      const scores = [];
+      if (Number.isFinite(rank)) scores.push(`Target rank ${format(rank)}`);
+      if (Number.isFinite(logProbability)) scores.push(`p ${percent(Math.exp(logProbability))}`);
+      if (scores.length) {
+        const full = [Number.isFinite(rank) ? `Target rank: ${rank}` : null,
+          Number.isFinite(logProbability) ? `Target log probability: ${logProbability}` : null]
+          .filter(Boolean).join(" · ");
+        card.title = `${layer} · ${JSON.stringify(value)} · ${scores.join(" · ")} · ${full}`;
+        if (view.alternatives) {
+          const note = element("span", "token-score", scores.join(" · "));
+          note.title = full;
+          card.append(note);
+        }
+      }
+      return card;
+    }));
+  }
+
+  select.addEventListener("change", () => render(Number(select.value)));
+  const columns = [cosine ? "Site" : "Layer", "Source position", cosine ? "Nearest vocabulary piece" : "Top vocabulary piece"];
+  if (view.targetTokens) columns.push("Target token");
+  if (view.targetRanks) columns.push("Target rank");
+  if (view.targetLogProbabilities) columns.push("Target log probability");
+  if (view.alternatives) columns.push("Candidate rank", "Candidate");
+  if (view.alternativeScores) columns.push(view.scoreUnit || "Candidate score");
+  const rows = view.rows.flatMap((layer, row) => view.columns.flatMap((column, index) => {
+    const values = [layer, column, view.values[row][index]];
+    if (view.targetTokens) values.push(view.targetTokens[index]);
+    if (view.targetRanks) values.push(view.targetRanks[row][index]);
+    if (view.targetLogProbabilities) values.push(view.targetLogProbabilities[row][index]);
+    if (view.alternatives) return view.alternatives[row][index].map((candidate, candidateIndex) => {
+      const record = [...values, candidateIndex + 1, candidate];
+      if (view.alternativeScores) record.push(view.alternativeScores[row][index][candidateIndex]);
+      return record;
+    });
+    return [values];
+  }));
+  const note = cosine ? "Nearest vocabulary pieces · cosine similarity; raw tokenizer pieces are preserved."
+    : `Vocabulary readouts; raw tokenizer pieces are preserved.${view.targetRanks ? " Tinted cards rank the target first." : ""}`;
+  host.append(field, context, timeline,
+    element("p", "content-note", note),
+    measuredDetails(columns, rows, view.title));
+  render(initial);
+}
+
+function renderTransition(view, host) {
+  host.classList.add("chart-transition");
+  const probability = view.display === "probability";
+  const displayValue = value => Number.isFinite(value) ? (probability ? Math.exp(value) : value) : null;
+  const number = value => Number.isFinite(value) ? (probability ? percent(value) : format(value)) : "Unmeasured";
+  const baseline = displayValue(view.baseline);
+  const measured = [baseline, ...view.series.flatMap(trace => trace.values.map(displayValue))].filter(Number.isFinite);
+  let lower = Math.min(0, ...measured);
+  let upper = Math.max(0, ...measured);
+  if (lower === upper) {
+    lower = 0;
+    upper = 1;
+  }
+  const position = value => 100 * (value - lower) / (upper - lower);
+  const initial = Number.isInteger(view.defaultIndex) ? view.defaultIndex : view.x.length - 1;
+  const { field, select } = chartPicker(view.xLabel || "Layer / operation", view.x, initial);
+  field.hidden = view.x.length < 2;
+  const rows = element("div", "transition-rows");
+  const axis = element("div", "transition-axis");
+  axis.setAttribute("aria-hidden", "true");
+  axis.append(element("span", "", number(lower)), element("span", "", number(upper)));
+
+  function scoreRow(label, raw, index, role = null) {
+    const value = displayValue(raw);
+    const row = element("div", "transition-row");
+    if (role) row.dataset.role = role;
+    row.style.setProperty("--transition-color", index < 0 ? "#60708a" : traceColors[index % traceColors.length]);
+    const heading = element("div", "transition-heading");
+    const name = element("div", "transition-name");
+    name.append(element("span", "", label));
+    if (role) name.append(element("span", "transition-role", role));
+    const score = element("div", "transition-score");
+    const endpoint = element("strong", "", number(value));
+    endpoint.title = `${view.unit}: ${measurement(raw)}`;
+    score.append(endpoint);
+    if (index >= 0 && Number.isFinite(value)) {
+      const change = value - baseline;
+      const changeText = probability ? `${signed(change * 100)} pp` : signed(change);
+      const delta = element("span", "transition-delta", `Δ ${changeText}`);
+      delta.title = `${view.unit} change: ${measurement(raw - view.baseline)}`;
+      score.append(delta);
+    }
+    heading.append(name, score);
+    const track = element("div", "transition-track");
+    track.setAttribute("aria-hidden", "true");
+    const zero = element("span", "transition-zero");
+    zero.style.left = `${position(0)}%`;
+    track.append(zero);
+    const before = element("span", "transition-point is-baseline");
+    before.style.left = `${position(baseline)}%`;
+    track.append(before);
+    if (Number.isFinite(value)) {
+      const start = index < 0 ? 0 : baseline;
+      const connector = element("span", "transition-connector");
+      connector.style.left = `${position(Math.min(start, value))}%`;
+      connector.style.width = `${Math.abs(position(value) - position(start))}%`;
+      const after = element("span", "transition-point is-endpoint");
+      after.style.left = `${position(value)}%`;
+      track.append(connector, after);
+    } else {
+      row.classList.add("is-missing");
+    }
+    row.append(heading, track);
+    return row;
+  }
+
+  function render(index) {
+    rows.replaceChildren(scoreRow("Baseline", view.baseline, -1),
+      ...view.series.map((trace, traceIndex) => scoreRow(trace.label, trace.values[index], traceIndex, trace.role)));
+  }
+
+  select.addEventListener("change", () => {
+    const index = Number(select.value);
+    render(index);
+    if (Number.isFinite(view.x[index])) {
+      host.dispatchEvent(new CustomEvent("probe-layer-change", { bubbles: true, detail: { layer: view.x[index] } }));
+    }
+  });
+  const key = element("p", "transition-key");
+  key.append(element("span", "transition-key-before", "Baseline"), element("span", "transition-key-after", "After"));
+  const scaleNote = view.x.length < 2 ? "" : view.x.every(Number.isFinite)
+    ? " · same scale at every layer" : " · same scale across operations";
+  const note = probability
+    ? `Answer probability · Δ in percentage points${scaleNote}`
+    : `${view.unit} · Δ from baseline${scaleNote}`;
+  const values = view.x.map((x, index) => [x, view.baseline, ...view.series.map(trace => trace.values[index])]);
+  host.append(field);
+  if (view.x.length === 1) host.append(element("p", "transition-context", `${view.xLabel || "Operation"}: ${view.x[0]}`));
+  host.append(key, rows, axis, element("p", "content-note", note),
+    measuredDetails([view.xLabel || "Layer / operation", "Baseline", ...view.series.map(trace => trace.label)],
+      values, view.title, `Measured values · ${view.unit}`));
+  render(initial);
+}
+
 export function renderChart(view) {
   const host = element("div", "chart");
   if (view.type === "matrix") renderMatrix(view, host);
   if (view.type === "bars") renderBars(view, host);
   if (view.type === "series") renderSeries(view, host);
-  if (view.type === "table") host.append(dataTable(view.columns, view.rows, view.title));
+  if (view.type === "tokens") renderTokens(view, host);
+  if (view.type === "transition") renderTransition(view, host);
+  if (view.type === "table") host.append(measuredDetails(view.columns, view.rows, view.title, "Details"));
   return host;
 }
