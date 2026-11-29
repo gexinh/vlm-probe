@@ -62,6 +62,15 @@ a measured zero effect.
 </p>
 <p align="center"><a href="https://drive.google.com/file/d/1vELcJ0T67VzG6_x4r79uQmDQRQUELXP2/view?usp=sharing">Watch the full video with narration ↗</a></p>
 
+## Interactive Demo
+
+<p align="center">
+  <a href="https://gexinh.github.io/vlm-probe/explorer/">
+    <img src="explorer/assets/attention-comparison.jpg" width="100%" alt="VLMProbe interactive demo: compare methods, inspect image regions, and explore recorded results. Click to open.">
+  </a>
+</p>
+<p align="center"><a href="https://gexinh.github.io/vlm-probe/explorer/"><strong>Open interactive demo ↗</strong></a></p>
+
 ## Installation
 
 Python 3.10+ is required. Install the current source version from GitHub:
@@ -210,6 +219,10 @@ see the [capability matrix](docs/models/README.md).
 Each guide explains the implemented computation, parameters, outputs, and
 relationship to its original paper. Reusable primitives are labeled separately
 from paper methods.
+
+[Open the Probe Explorer demo](https://gexinh.github.io/vlm-probe/explorer/) to compare archived attention,
+lens, causal, and sparse autoencoder measurements. The
+[Explorer guide](explorer/README.md) covers importing your own results.
 
 ### Lens
 
