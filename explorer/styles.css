@@ -359,7 +359,7 @@ input[type="checkbox"], input[type="range"] { accent-color: #3259c8; }
 .chart-table th { background: #f1f5fb; color: #394f72; }
 
 @supports (grid-template-rows: subgrid) {
-  .panel { display: grid; grid-template-rows: subgrid; grid-row: span 3; row-gap: 0; }
+  .panel { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; grid-row: span 3; row-gap: 0; }
   .panel-header { grid-row: 1; }
   .panel-select { grid-row: 2; }
   .panel-body { grid-row: 3; margin-top: 0; }
